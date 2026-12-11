@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
+    "export:news": "node scripts/export_news_to_folders.js",
     "dev": "nodemon index.js",
     "start": "node index.js"
   },

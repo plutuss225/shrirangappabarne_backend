@@ -54,8 +54,9 @@ function formatItem(item) {
 
 // GET ALL EVENTS
 exports.getAllEvents = (req, res) => {
-  const { limit, page } = req.query;
-  let sql = "SELECT id, title, description, created_at, LENGTH(main_image) > 0 as has_main_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(main_image) < 300 THEN CONVERT(main_image, CHAR) ELSE NULL END as main_image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url, images FROM event ORDER BY id DESC";
+  const { limit, page, includeImages } = req.query;
+  const imagesSelect = includeImages === "true" ? ", images" : "";
+  let sql = `SELECT id, title, description, created_at, LENGTH(main_image) > 0 as has_main_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(main_image) < 300 THEN CONVERT(main_image, CHAR) ELSE NULL END as main_image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url${imagesSelect} FROM event ORDER BY id DESC`;
   const params = [];
 
   if (limit) {

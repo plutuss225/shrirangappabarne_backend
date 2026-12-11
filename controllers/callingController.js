@@ -303,8 +303,14 @@ exports.getLeads = async (req, res) => {
       } else if (assigned_to === "assigned") {
         conditions.push("(c.assigned_to IS NOT NULL AND c.assigned_to > 0)");
       } else {
-        conditions.push("c.assigned_to = ?");
-        params.push(parseInt(assigned_to, 10));
+        const callerIdNum = parseInt(assigned_to, 10);
+        if (call_status === "total_dialed" || call_status === "dialed" || call_status === "dailed" || call_status === "all_completed") {
+          conditions.push("EXISTS (SELECT 1 FROM call_logs l WHERE l.lead_id = c.id AND l.caller_id = ? AND l.call_status != 'pending' AND l.call_status IS NOT NULL AND l.call_status != '')");
+          params.push(callerIdNum);
+        } else {
+          conditions.push("c.assigned_to = ?");
+          params.push(callerIdNum);
+        }
       }
     }
 
@@ -313,7 +319,9 @@ exports.getLeads = async (req, res) => {
       if (call_status === "pending") {
         conditions.push("(c.call_status = 'pending' OR c.call_status IS NULL OR c.call_status = '')");
       } else if (call_status === "all_completed" || call_status === "total_dialed") {
-        conditions.push("(c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '')");
+        if (!assigned_to || assigned_to === "all" || assigned_to === "assigned" || assigned_to === "unassigned") {
+          conditions.push("(c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '')");
+        }
       } else if (call_status === "completed_wished") {
         conditions.push("(c.call_status = 'completed' OR c.call_status = 'called' OR c.call_status = 'resolved' OR c.call_status = 'birthday_wished' OR c.call_status = 'incoming_call')");
       } else if (call_status === "completed") {
@@ -665,7 +673,7 @@ exports.getCallingStats = async (req, res) => {
     }
     const whereCat = conditions.length > 0 ? " WHERE " + conditions.join(" AND ") : "";
 
-    const [generalStats, catSubStats, birthdayStats, callerBreakdown] = await Promise.all([
+    const [generalStats, catSubStats, birthdayStats, callerBreakdown, callerHistoryBreakdown, callerCategoryBreakdown, allCategoriesRows] = await Promise.all([
       queryPromise(`
         SELECT 
           COUNT(*) as total,
@@ -732,6 +740,8 @@ exports.getCallingStats = async (req, res) => {
           a.role,
           a.status,
           COUNT(c.id) as assigned_count,
+          SUM(CASE WHEN c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '' THEN 1 ELSE 0 END) as assigned_dialed_count,
+          SUM(CASE WHEN c.call_status = 'completed' OR c.call_status = 'called' OR c.call_status = 'resolved' THEN 1 ELSE 0 END) as assigned_completed_count,
           SUM(CASE WHEN c.call_status = 'completed' OR c.call_status = 'called' OR c.call_status = 'resolved' THEN 1 ELSE 0 END) as completed_count,
           SUM(CASE WHEN c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '' THEN 1 ELSE 0 END) as total_dialed_count,
           SUM(CASE WHEN c.id IS NOT NULL AND (c.call_status = 'pending' OR c.call_status IS NULL OR c.call_status = '') THEN 1 ELSE 0 END) as pending_count,
@@ -758,6 +768,64 @@ exports.getCallingStats = async (req, res) => {
         ...(campaign && campaign !== 'all' ? [campaign] : []),
         ...(category && category !== 'all' ? [category] : []),
         ...(sub_category && sub_category !== 'all' ? [sub_category] : [])
+      ]),
+
+      // 5. Caller actual call history breakdown from call_logs (unique leads dialed by each employee, never counted double)
+      queryPromise(`
+        SELECT 
+          l.caller_id,
+          COUNT(DISTINCT l.lead_id) as history_dialed_count,
+          COUNT(DISTINCT l.lead_id) as unique_dialed_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'completed' OR l.call_status = 'called' OR l.call_status = 'resolved' THEN l.lead_id END) as history_completed_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_reachable' THEN l.lead_id END) as history_not_reachable_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'busy' THEN l.lead_id END) as history_busy_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'switch_off' THEN l.lead_id END) as history_switch_off_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_answered' THEN l.lead_id END) as history_not_answered_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'wrong_number' OR l.call_status = 'invalid_number' THEN l.lead_id END) as history_wrong_number_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'callback' THEN l.lead_id END) as history_callback_count,
+          MAX(l.created_at) as history_last_called_at
+        FROM call_logs l
+        ${(campaign && campaign !== 'all') || (category && category !== 'all') || (sub_category && sub_category !== 'all') ? 'JOIN calling_leads c ON l.lead_id = c.id' : ''}
+        WHERE l.call_status != 'pending' AND l.call_status IS NOT NULL AND l.call_status != ''
+        ${campaign && campaign !== 'all' ? 'AND c.campaign = ?' : ''}
+        ${category && category !== 'all' ? 'AND c.category = ?' : ''}
+        ${sub_category && sub_category !== 'all' ? 'AND c.sub_category = ?' : ''}
+        GROUP BY l.caller_id
+      `, [
+        ...(campaign && campaign !== 'all' ? [campaign] : []),
+        ...(category && category !== 'all' ? [category] : []),
+        ...(sub_category && sub_category !== 'all' ? [sub_category] : [])
+      ]),
+
+      // 6. Caller category breakdown from call_logs (unique leads called by each employee per category)
+      queryPromise(`
+        SELECT 
+          l.caller_id,
+          c.category,
+          COUNT(DISTINCT l.lead_id) as dialed_count
+        FROM call_logs l
+        JOIN calling_leads c ON l.lead_id = c.id
+        WHERE l.call_status != 'pending' AND l.call_status IS NOT NULL AND l.call_status != ''
+        ${campaign && campaign !== 'all' ? 'AND c.campaign = ?' : ''}
+        ${category && category !== 'all' ? 'AND c.category = ?' : ''}
+        ${sub_category && sub_category !== 'all' ? 'AND c.sub_category = ?' : ''}
+        GROUP BY l.caller_id, c.category
+      `, [
+        ...(campaign && campaign !== 'all' ? [campaign] : []),
+        ...(category && category !== 'all' ? [category] : []),
+        ...(sub_category && sub_category !== 'all' ? [sub_category] : [])
+      ]),
+
+      // 7. All distinct categories in database/campaign
+      queryPromise(`
+        SELECT category, COUNT(*) as lead_count
+        FROM calling_leads
+        WHERE category IS NOT NULL AND category != ''
+        ${campaign && campaign !== 'all' ? 'AND campaign = ?' : ''}
+        GROUP BY category
+        ORDER BY MIN(id) ASC
+      `, [
+        ...(campaign && campaign !== 'all' ? [campaign] : [])
       ])
     ]);
 
@@ -779,6 +847,32 @@ exports.getCallingStats = async (req, res) => {
       normalizedBirthdays[k] = v !== null && v !== undefined && !isNaN(Number(v)) ? Number(v) : v;
     }
 
+    const historyStatsMap = {};
+    (callerHistoryBreakdown || []).forEach(h => {
+      if (h.caller_id) {
+        historyStatsMap[h.caller_id] = h;
+      }
+    });
+
+    const callerCategoryMap = {};
+    const callerCategoryBreakdownMap = {};
+    const allCategoriesList = (allCategoriesRows || []).map(r => r.category).filter(Boolean);
+
+    (callerCategoryBreakdown || []).forEach(row => {
+      const cId = row.caller_id;
+      if (!cId) return;
+      if (!callerCategoryMap[cId]) {
+        callerCategoryMap[cId] = {};
+        callerCategoryBreakdownMap[cId] = [];
+      }
+      const count = Number(row.dialed_count) || 0;
+      callerCategoryMap[cId][row.category] = count;
+      callerCategoryBreakdownMap[cId].push({
+        category: row.category,
+        dialed_count: count
+      });
+    });
+
     const normalizedCallers = (callerBreakdown || []).map(c => {
       const norm = { ...c };
       for (const [k, v] of Object.entries(c)) {
@@ -786,8 +880,39 @@ exports.getCallingStats = async (req, res) => {
           norm[k] = Number(v) || 0;
         }
       }
+
+      norm.assigned_count = Number(c.assigned_count) || 0;
+      norm.assigned_dialed_count = Number(c.assigned_dialed_count) || Math.max(0, norm.assigned_count - (Number(c.pending_count) || 0));
+      norm.assigned_completed_count = Number(c.assigned_completed_count) || 0;
+      norm.pending_count = Number(c.pending_count) || 0;
+
+      const hist = historyStatsMap[c.caller_id];
+      const histUnique = Number(hist?.unique_dialed_count) || 0;
+      norm.history_dialed_count = histUnique;
+      norm.unique_dialed_count = histUnique;
+
+      // Count actual unique calls dialed by employee in call_logs history:
+      if (histUnique > 0) {
+        norm.total_dialed_count = histUnique;
+        if (hist.history_completed_count !== undefined) norm.completed_count = Number(hist.history_completed_count) || 0;
+        if (hist.history_not_reachable_count !== undefined) norm.not_reachable_count = Number(hist.history_not_reachable_count) || 0;
+        if (hist.history_busy_count !== undefined) norm.busy_count = Number(hist.history_busy_count) || 0;
+        if (hist.history_switch_off_count !== undefined) norm.switch_off_count = Number(hist.history_switch_off_count) || 0;
+        if (hist.history_not_answered_count !== undefined) norm.not_answered_count = Number(hist.history_not_answered_count) || 0;
+        if (hist.history_wrong_number_count !== undefined) norm.wrong_number_count = Number(hist.history_wrong_number_count) || 0;
+        if (hist.history_callback_count !== undefined) norm.callback_count = Number(hist.history_callback_count) || 0;
+        if (hist.history_last_called_at) norm.last_called_at = hist.history_last_called_at;
+      }
+
+      norm.category_dialed = callerCategoryMap[c.caller_id] || {};
+      norm.category_breakdown = callerCategoryBreakdownMap[c.caller_id] || [];
+
       return norm;
     });
+
+    normalizedMetrics.all_categories = allCategoriesList;
+    normalizedMetrics.total_history_dialed = Object.values(historyStatsMap).reduce((sum, h) => sum + (Number(h.unique_dialed_count) || 0), 0);
+    normalizedMetrics.total_history_unique = Object.values(historyStatsMap).reduce((sum, h) => sum + (Number(h.unique_dialed_count) || 0), 0);
 
     // 5. Hourly dialed calls breakdown (for Today or selected date filter)
     let hourlyBreakdown = [];
@@ -923,6 +1048,7 @@ exports.getCallingStats = async (req, res) => {
       metrics: normalizedMetrics,
       birthdays: normalizedBirthdays,
       callers: normalizedCallers,
+      categories: allCategoriesList,
       hourly: {
         data: hourlyBreakdown,
         summary: {
@@ -1594,7 +1720,7 @@ exports.getCallerDetails = async (req, res) => {
     const { id } = req.params;
     const callerId = parseInt(id, 10);
 
-    const [adminRows, statsRows, categoryRows, recentCalls] = await Promise.all([
+    const [adminRows, statsRows, categoryRows, recentCalls, historyRows, historyCategoryRows, historyRecentCalls] = await Promise.all([
       queryPromise(
         "SELECT id, username, name, phone, '' as email, role, status, created_at FROM admins WHERE id = ?",
         [callerId]
@@ -1648,6 +1774,57 @@ exports.getCallerDetails = async (req, res) => {
         WHERE assigned_to = ?
         ORDER BY (CASE WHEN called_at IS NOT NULL THEN called_at ELSE created_at END) DESC
         LIMIT 25
+      `, [callerId]),
+      // 5. Caller actual call history stats from call_logs (unique leads dialed, never counted double)
+      queryPromise(`
+        SELECT 
+          COUNT(DISTINCT lead_id) as total_history_calls,
+          COUNT(DISTINCT lead_id) as unique_history_leads,
+          COUNT(DISTINCT CASE WHEN call_status = 'completed' OR call_status = 'called' OR call_status = 'resolved' THEN lead_id END) as history_completed,
+          COUNT(DISTINCT CASE WHEN call_status = 'not_reachable' THEN lead_id END) as history_not_reachable,
+          COUNT(DISTINCT CASE WHEN call_status = 'busy' THEN lead_id END) as history_busy,
+          COUNT(DISTINCT CASE WHEN call_status = 'switch_off' THEN lead_id END) as history_switch_off,
+          COUNT(DISTINCT CASE WHEN call_status = 'not_answered' THEN lead_id END) as history_not_answered,
+          COUNT(DISTINCT CASE WHEN call_status = 'wrong_number' OR call_status = 'invalid_number' THEN lead_id END) as history_wrong_number,
+          COUNT(DISTINCT CASE WHEN call_status = 'callback' THEN lead_id END) as history_callback,
+          COUNT(DISTINCT CASE WHEN call_status = 'in_progress' THEN lead_id END) as history_in_progress,
+          COUNT(DISTINCT CASE WHEN call_status = 'incoming_call' THEN lead_id END) as history_incoming_call,
+          MAX(created_at) as history_last_called_at
+        FROM call_logs
+        WHERE caller_id = ? AND call_status != 'pending' AND call_status IS NOT NULL AND call_status != ''
+      `, [callerId]),
+      // 6. Caller categories from call_logs (unique leads)
+      queryPromise(`
+        SELECT 
+          c.category,
+          COUNT(DISTINCT l.lead_id) as dialed,
+          COUNT(DISTINCT l.lead_id) as total,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'completed' OR l.call_status = 'called' OR l.call_status = 'resolved' THEN l.lead_id END) as completed,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'callback' THEN l.lead_id END) as callback,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_reachable' THEN l.lead_id END) as not_reachable,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'busy' THEN l.lead_id END) as busy,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'switch_off' THEN l.lead_id END) as switch_off,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_answered' THEN l.lead_id END) as not_answered,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'wrong_number' OR l.call_status = 'invalid_number' THEN l.lead_id END) as wrong_number
+        FROM call_logs l
+        JOIN calling_leads c ON l.lead_id = c.id
+        WHERE l.caller_id = ? AND l.call_status != 'pending' AND l.call_status IS NOT NULL AND l.call_status != ''
+        GROUP BY c.category
+      `, [callerId]),
+      // 7. Recent unique calls made by caller from call_logs
+      queryPromise(`
+        SELECT 
+          c.id, c.name, c.phone, c.category, c.dob, l.call_status, l.notes as call_notes, l.created_at as called_at
+        FROM (
+          SELECT lead_id, MAX(id) as max_id
+          FROM call_logs
+          WHERE caller_id = ? AND call_status != 'pending' AND call_status IS NOT NULL AND call_status != ''
+          GROUP BY lead_id
+        ) latest
+        JOIN call_logs l ON l.id = latest.max_id
+        JOIN calling_leads c ON l.lead_id = c.id
+        ORDER BY l.id DESC
+        LIMIT 25
       `, [callerId])
     ]);
 
@@ -1661,23 +1838,94 @@ exports.getCallerDetails = async (req, res) => {
       normalizedCallerStats[k] = v !== null && v !== undefined && !isNaN(Number(v)) ? Number(v) : v;
     }
 
-    const normalizedCategories = (categoryRows || []).map(cat => ({
-      category: cat.category,
-      total: Number(cat.total) || 0,
-      dialed: Number(cat.dialed) || 0,
-      connected: Number(cat.connected) || 0,
-      callback: Number(cat.callback) || 0,
-      not_reachable: Number(cat.not_reachable) || 0,
-      invalid_number: Number(cat.invalid_number) || 0,
-      completed: Number(cat.completed) || 0,
-      pending: Number(cat.pending) || 0,
-    }));
+    normalizedCallerStats.assigned_dialed = Number(rawCallerStats.total_dialed) || 0;
+    normalizedCallerStats.assigned_completed = Number(rawCallerStats.completed) || 0;
+    normalizedCallerStats.assigned_pending = Number(rawCallerStats.pending) || 0;
+
+    // Merge history stats if calls exist in call_logs
+    const hist = historyRows[0] || {};
+    const histUnique = Number(hist.unique_history_leads) || 0;
+    if (histUnique > 0) {
+      normalizedCallerStats.total_dialed = histUnique;
+      normalizedCallerStats.unique_leads_dialed = histUnique;
+      normalizedCallerStats.completed = Number(hist.history_completed) || 0;
+      normalizedCallerStats.not_reachable = Number(hist.history_not_reachable) || 0;
+      normalizedCallerStats.busy = Number(hist.history_busy) || 0;
+      normalizedCallerStats.switch_off = Number(hist.history_switch_off) || 0;
+      normalizedCallerStats.not_answered = Number(hist.history_not_answered) || 0;
+      normalizedCallerStats.wrong_number = Number(hist.history_wrong_number) || 0;
+      normalizedCallerStats.callback = Number(hist.history_callback) || 0;
+      normalizedCallerStats.connected = Number(hist.history_completed) + Number(hist.history_incoming_call || 0);
+      if (hist.history_last_called_at) {
+        normalizedCallerStats.last_called_at = hist.history_last_called_at;
+      }
+    }
+
+    const assignedCatMap = {};
+    (categoryRows || []).forEach(cat => {
+      assignedCatMap[cat.category] = {
+        category: cat.category,
+        total: Number(cat.total) || 0,
+        dialed: Number(cat.dialed) || 0,
+        connected: Number(cat.connected) || 0,
+        callback: Number(cat.callback) || 0,
+        not_reachable: Number(cat.not_reachable) || 0,
+        invalid_number: Number(cat.invalid_number) || 0,
+        completed: Number(cat.completed) || 0,
+        pending: Number(cat.pending) || 0,
+      };
+    });
+
+    const historyCatMap = {};
+    (historyCategoryRows || []).forEach(cat => {
+      historyCatMap[cat.category] = {
+        category: cat.category,
+        total: Number(cat.total) || 0,
+        dialed: Number(cat.dialed) || 0,
+        connected: Number(cat.completed) || 0,
+        callback: Number(cat.callback) || 0,
+        not_reachable: Number(cat.not_reachable) || 0,
+        invalid_number: Number(cat.wrong_number) || 0,
+        completed: Number(cat.completed) || 0,
+        pending: 0,
+      };
+    });
+
+    const allCatNames = Array.from(new Set([
+      ...Object.keys(assignedCatMap),
+      ...Object.keys(historyCatMap)
+    ]));
+
+    let normalizedCategories = allCatNames.map(catName => {
+      const a = assignedCatMap[catName];
+      const h = historyCatMap[catName];
+      const dialed = h ? h.dialed : (a ? a.dialed : 0);
+      const total = a ? Math.max(a.total, dialed) : dialed;
+      const completed = h ? h.completed : (a ? a.completed : 0);
+      const callback = h ? h.callback : (a ? a.callback : 0);
+      const not_reachable = h ? h.not_reachable : (a ? a.not_reachable : 0);
+      const invalid_number = h ? h.invalid_number : (a ? a.invalid_number : 0);
+      const pending = a ? Math.max(0, a.total - dialed) : 0;
+      return {
+        category: catName,
+        total,
+        dialed,
+        connected: completed,
+        callback,
+        not_reachable,
+        invalid_number,
+        completed,
+        pending,
+      };
+    });
+
+    const finalRecent = (historyRecentCalls && historyRecentCalls.length > 0) ? historyRecentCalls : (recentCalls || []);
 
     res.json({
       caller: adminRows[0],
       stats: normalizedCallerStats,
       categories: normalizedCategories,
-      recentLeads: recentCalls || []
+      recentLeads: finalRecent
     });
   } catch (err) {
     console.error("Error in getCallerDetails:", err);
