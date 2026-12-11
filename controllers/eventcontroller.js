@@ -54,9 +54,8 @@ function formatItem(item) {
 
 // GET ALL EVENTS
 exports.getAllEvents = (req, res) => {
-  const { limit, page, includeImages } = req.query;
-  const imagesSelect = includeImages === "true" ? ", images" : "";
-  let sql = `SELECT id, title, description, created_at, LENGTH(main_image) > 0 as has_main_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(main_image) < 300 THEN CONVERT(main_image, CHAR) ELSE NULL END as main_image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url${imagesSelect} FROM event ORDER BY id DESC`;
+  const { limit, page } = req.query;
+  let sql = `SELECT id, title, description, created_at, LENGTH(main_image) > 0 as has_main_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(main_image) < 300 THEN CONVERT(main_image, CHAR) ELSE NULL END as main_image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url, COALESCE(JSON_LENGTH(images), 0) as images_count FROM event ORDER BY id DESC`;
   const params = [];
 
   if (limit) {
@@ -77,13 +76,11 @@ exports.getAllEvents = (req, res) => {
     try {
       if (Array.isArray(result)) {
         result.forEach((item) => {
+          const count = Number(item.images_count) || 0;
+          delete item.images_count;
           formatItem(item);
-          if (Array.isArray(item.images)) {
-            item.images = item.images.map((img, idx) =>
-              typeof img === 'string' && (img.startsWith('http') || img.startsWith('/api/'))
-                ? img
-                : `/api/media/event/${item.id}/gallery/${idx}`
-            );
+          if (count > 0) {
+            item.images = Array.from({ length: count }, (_, idx) => `/api/media/event/${item.id}/gallery/${idx}`);
           }
         });
       }
@@ -104,13 +101,11 @@ exports.getEventById = (req, res) => {
     try {
       if (Array.isArray(result)) {
         result.forEach((item) => {
+          const count = Number(item.images_count) || 0;
+          delete item.images_count;
           formatItem(item);
-          if (Array.isArray(item.images)) {
-            item.images = item.images.map((img, idx) =>
-              typeof img === 'string' && (img.startsWith('http') || img.startsWith('/api/'))
-                ? img
-                : `/api/media/event/${item.id}/gallery/${idx}`
-            );
+          if (count > 0) {
+            item.images = Array.from({ length: count }, (_, idx) => `/api/media/event/${item.id}/gallery/${idx}`);
           }
         });
       }
