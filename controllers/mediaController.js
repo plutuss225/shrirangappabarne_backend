@@ -196,26 +196,13 @@ exports.getGalleryMedia = (req, res) => {
     return serveGalleryBuffer(cached);
   }
 
-  db.query(`SELECT images FROM ${table} WHERE id = ?`, [id], (err, result) => {
+  db.query(`SELECT JSON_UNQUOTE(JSON_EXTRACT(images, ?)) as item FROM ${table} WHERE id = ?`, [`$[${idx}]`, id], (err, result) => {
     if (err) return res.status(500).send(err.message);
-    if (!result || result.length === 0 || !result[0].images) {
+    if (!result || result.length === 0 || !result[0].item) {
       return res.status(404).send('Not found');
     }
 
-    let arr = result[0].images;
-    if (typeof arr === 'string') {
-      try {
-        arr = JSON.parse(arr);
-      } catch (e) {
-        return res.status(404).send('Not found');
-      }
-    }
-
-    if (!Array.isArray(arr) || idx >= arr.length || !arr[idx]) {
-      return res.status(404).send('Not found');
-    }
-
-    const item = arr[idx];
+    const item = result[0].item;
     if (typeof item === 'string' && item.startsWith('http')) {
       return res.redirect(302, item);
     }
