@@ -165,3 +165,72 @@ exports.getMedia = (req, res) => {
     serveBuffer(data);
   });
 };
+
+exports.getGalleryMedia = (req, res) => {
+  const { table, id, index } = req.params;
+  const idx = parseInt(index, 10);
+  if (!['event', 'development_work'].includes(table) || isNaN(idx) || idx < 0) {
+    return res.status(400).send('Invalid request');
+  }
+
+  const cacheKey = `${table}_gallery_${id}_${idx}`;
+  const { getMimeType, base64ToBuffer } = require('../utils/bufferUtils');
+
+  const serveGalleryBuffer = (buffer) => {
+    const type = getMimeType(buffer);
+    const etag = `"${cacheKey}_${buffer.length}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+    res.setHeader('Content-Type', type);
+    res.setHeader('Content-Length', buffer.length);
+    return res.end(buffer);
+  };
+
+  if (mediaCache.has(cacheKey)) {
+    const cached = mediaCache.get(cacheKey);
+    mediaCache.delete(cacheKey);
+    mediaCache.set(cacheKey, cached);
+    return serveGalleryBuffer(cached);
+  }
+
+  db.query(`SELECT images FROM ${table} WHERE id = ?`, [id], (err, result) => {
+    if (err) return res.status(500).send(err.message);
+    if (!result || result.length === 0 || !result[0].images) {
+      return res.status(404).send('Not found');
+    }
+
+    let arr = result[0].images;
+    if (typeof arr === 'string') {
+      try {
+        arr = JSON.parse(arr);
+      } catch (e) {
+        return res.status(404).send('Not found');
+      }
+    }
+
+    if (!Array.isArray(arr) || idx >= arr.length || !arr[idx]) {
+      return res.status(404).send('Not found');
+    }
+
+    const item = arr[idx];
+    if (typeof item === 'string' && item.startsWith('http')) {
+      return res.redirect(302, item);
+    }
+
+    const buffer = Buffer.isBuffer(item) ? item : base64ToBuffer(item);
+    if (!buffer || buffer.length === 0) {
+      return res.status(404).send('Not found');
+    }
+
+    if (mediaCache.size >= MAX_CACHE_SIZE) {
+      const firstKey = mediaCache.keys().next().value;
+      mediaCache.delete(firstKey);
+    }
+    mediaCache.set(cacheKey, buffer);
+
+    return serveGalleryBuffer(buffer);
+  });
+};
