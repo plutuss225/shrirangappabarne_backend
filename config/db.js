@@ -9,7 +9,7 @@ const db = mysql.createPool({
   charset: "utf8mb4",
   timezone: "+05:30",
   waitForConnections: true,
-  connectionLimit: 5,
+  connectionLimit: 15,
   queueLimit: 0,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
