@@ -75,7 +75,18 @@ exports.getAllEvents = (req, res) => {
     if (err) return res.status(500).json({ error: err.message });
     
     try {
-      if (Array.isArray(result)) result.forEach(formatItem);
+      if (Array.isArray(result)) {
+        result.forEach((item) => {
+          formatItem(item);
+          if (Array.isArray(item.images)) {
+            item.images = item.images.map((img, idx) =>
+              typeof img === 'string' && (img.startsWith('http') || img.startsWith('/api/'))
+                ? img
+                : `/api/media/event/${item.id}/gallery/${idx}`
+            );
+          }
+        });
+      }
     } catch (formatErr) {
       console.error("Format error:", formatErr);
       return res.status(500).json({ error: "Data formatting error" });
@@ -91,7 +102,18 @@ exports.getEventById = (req, res) => {
     if (err) return res.status(500).json({ error: err.message });
     
     try {
-      if (Array.isArray(result)) result.forEach(formatItem);
+      if (Array.isArray(result)) {
+        result.forEach((item) => {
+          formatItem(item);
+          if (Array.isArray(item.images)) {
+            item.images = item.images.map((img, idx) =>
+              typeof img === 'string' && (img.startsWith('http') || img.startsWith('/api/'))
+                ? img
+                : `/api/media/event/${item.id}/gallery/${idx}`
+            );
+          }
+        });
+      }
     } catch (formatErr) {
       console.error("Format error:", formatErr);
       return res.status(500).json({ error: "Data formatting error" });
