@@ -538,11 +538,20 @@ exports.getTopDevelopmentWorkByCategory = (req, res) => {
 
 // GET 1 LATEST DEVELOPMENT WORK PER YEAR (with image/video)
 exports.getDevelopmentWorkByYear = (req, res) => {
-  const { year } = req.query;
+  const { year, years } = req.query;
   const params = [];
   let yearFilter = "";
 
-  if (year && year !== "सर्व" && year !== "all") {
+  if (years) {
+    const yearList = String(years)
+      .split(",")
+      .map((y) => parseInt(y.trim(), 10))
+      .filter((y) => !isNaN(y));
+    if (yearList.length > 0) {
+      yearFilter = ` AND YEAR(COALESCE(NULLIF(news_date, ''), created_at)) IN (${yearList.map(() => "?").join(",")})`;
+      params.push(...yearList);
+    }
+  } else if (year && year !== "सर्व" && year !== "all") {
     const y = parseInt(year, 10);
     if (!isNaN(y)) {
       yearFilter = " AND YEAR(COALESCE(NULLIF(news_date, ''), created_at)) = ?";
@@ -552,12 +561,11 @@ exports.getDevelopmentWorkByYear = (req, res) => {
 
   const sql = `
     WITH ranked AS (
-      SELECT id, title, slug, category, description, place, news_date, created_at, 
+      SELECT id, title, slug, category, place, news_date, created_at, 
              IF(COALESCE(LENGTH(image), 0) > 0 OR (images IS NOT NULL AND LENGTH(images) > 5), 1, 0) as has_image, 
              IF(COALESCE(LENGTH(video), 0) > 0, 1, 0) as has_video, 
              CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, 
              CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url,
-             images,
              YEAR(COALESCE(NULLIF(news_date, ''), created_at)) as year,
              ROW_NUMBER() OVER (
                PARTITION BY YEAR(COALESCE(NULLIF(news_date, ''), created_at))
@@ -569,8 +577,8 @@ exports.getDevelopmentWorkByYear = (req, res) => {
       FROM development_work
       WHERE YEAR(COALESCE(NULLIF(news_date, ''), created_at)) IS NOT NULL ${yearFilter}
     )
-    SELECT id, title, slug, category, description, place, news_date, created_at,
-           has_image, has_video, image_url, video_url, images, year
+    SELECT id, title, slug, category, place, news_date, created_at,
+           has_image, has_video, image_url, video_url, year
     FROM ranked
     WHERE rn = 1
     ORDER BY year DESC
