@@ -82,6 +82,69 @@ exports.getMedia = (req, res) => {
     return serveBuffer(data);
   }
 
+  // Chunked MySQL Range streaming for videos so we never pull a huge BLOB at once
+  if (field === 'video' && req.headers.range) {
+    const MAX_CHUNK_SIZE = 1024 * 1024; // 1 MB per range response
+    return db.query(
+      `SELECT OCTET_LENGTH(${field}) as total_len, SUBSTRING(${field}, 1, 16) as head FROM ${table} WHERE id = ?`,
+      [id],
+      (metaErr, metaRows) => {
+        if (metaErr) return res.status(500).send(metaErr.message);
+        if (!metaRows || metaRows.length === 0 || !metaRows[0].total_len) {
+          return res.status(404).send('Not found');
+        }
+
+        const totalLen = Number(metaRows[0].total_len);
+        const headBuf = Buffer.isBuffer(metaRows[0].head)
+          ? metaRows[0].head
+          : Buffer.from(metaRows[0].head || '');
+
+        // If stored as a URL string, fetch full URL and redirect
+        if (headBuf.subarray(0, 4).toString('ascii') === 'http') {
+          return db.query(`SELECT ${field} FROM ${table} WHERE id = ?`, [id], (uErr, uRows) => {
+            if (uErr) return res.status(500).send(uErr.message);
+            const url = uRows[0][field].toString('utf8').trim();
+            return res.redirect(302, url);
+          });
+        }
+
+        const parts = req.headers.range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const requestedEnd = parts[1] ? parseInt(parts[1], 10) : totalLen - 1;
+        const end = Math.min(requestedEnd, start + MAX_CHUNK_SIZE - 1, totalLen - 1);
+
+        if (isNaN(start) || start >= totalLen || end < start) {
+          res.status(416).setHeader('Content-Range', `bytes */${totalLen}`);
+          return res.end();
+        }
+
+        const chunkSize = end - start + 1;
+        db.query(
+          `SELECT SUBSTRING(${field}, ?, ?) as chunk FROM ${table} WHERE id = ?`,
+          [start + 1, chunkSize, id],
+          (chunkErr, chunkRows) => {
+            if (chunkErr) return res.status(500).send(chunkErr.message);
+            if (!chunkRows || chunkRows.length === 0 || !chunkRows[0].chunk) {
+              return res.status(404).send('Not found');
+            }
+            const chunk = Buffer.isBuffer(chunkRows[0].chunk)
+              ? chunkRows[0].chunk
+              : Buffer.from(chunkRows[0].chunk);
+
+            const type = getMimeType(headBuf);
+            res.status(206);
+            res.setHeader('Content-Type', type);
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
+            res.setHeader('Content-Length', chunk.length);
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return res.end(chunk);
+          }
+        );
+      }
+    );
+  }
+
   db.query(`SELECT ${field} FROM ${table} WHERE id = ?`, [id], (err, result) => {
     if (err) return res.status(500).send(err.message);
     if (!result || result.length === 0 || !result[0][field]) {
