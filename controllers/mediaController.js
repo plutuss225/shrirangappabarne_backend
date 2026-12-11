@@ -84,7 +84,51 @@ exports.getMedia = (req, res) => {
 
   // Chunked MySQL Range streaming for videos so we never pull a huge BLOB at once
   if (field === 'video' && req.headers.range) {
-    const MAX_CHUNK_SIZE = 1024 * 1024; // 1 MB per range response
+    const MAX_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB per range response
+    if (!global.videoMetaCache) global.videoMetaCache = new Map();
+    const metaCache = global.videoMetaCache;
+
+    const serveRangeChunk = (totalLen, headBuf) => {
+      const parts = req.headers.range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const requestedEnd = parts[1] ? parseInt(parts[1], 10) : totalLen - 1;
+      const end = Math.min(requestedEnd, start + MAX_CHUNK_SIZE - 1, totalLen - 1);
+
+      if (isNaN(start) || start >= totalLen || end < start) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalLen}`);
+        return res.end();
+      }
+
+      const chunkSize = end - start + 1;
+      db.query(
+        `SELECT SUBSTRING(${field}, ?, ?) as chunk FROM ${table} WHERE id = ?`,
+        [start + 1, chunkSize, id],
+        (chunkErr, chunkRows) => {
+          if (chunkErr) return res.status(500).send(chunkErr.message);
+          if (!chunkRows || chunkRows.length === 0 || !chunkRows[0].chunk) {
+            return res.status(404).send('Not found');
+          }
+          const chunk = Buffer.isBuffer(chunkRows[0].chunk)
+            ? chunkRows[0].chunk
+            : Buffer.from(chunkRows[0].chunk);
+
+          const type = getMimeType(headBuf);
+          res.status(206);
+          res.setHeader('Content-Type', type);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
+          res.setHeader('Content-Length', chunk.length);
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return res.end(chunk);
+        }
+      );
+    };
+
+    if (metaCache.has(cacheKey)) {
+      const cachedMeta = metaCache.get(cacheKey);
+      return serveRangeChunk(cachedMeta.totalLen, cachedMeta.headBuf);
+    }
+
     return db.query(
       `SELECT OCTET_LENGTH(${field}) as total_len, SUBSTRING(${field}, 1, 16) as head FROM ${table} WHERE id = ?`,
       [id],
@@ -108,39 +152,8 @@ exports.getMedia = (req, res) => {
           });
         }
 
-        const parts = req.headers.range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const requestedEnd = parts[1] ? parseInt(parts[1], 10) : totalLen - 1;
-        const end = Math.min(requestedEnd, start + MAX_CHUNK_SIZE - 1, totalLen - 1);
-
-        if (isNaN(start) || start >= totalLen || end < start) {
-          res.status(416).setHeader('Content-Range', `bytes */${totalLen}`);
-          return res.end();
-        }
-
-        const chunkSize = end - start + 1;
-        db.query(
-          `SELECT SUBSTRING(${field}, ?, ?) as chunk FROM ${table} WHERE id = ?`,
-          [start + 1, chunkSize, id],
-          (chunkErr, chunkRows) => {
-            if (chunkErr) return res.status(500).send(chunkErr.message);
-            if (!chunkRows || chunkRows.length === 0 || !chunkRows[0].chunk) {
-              return res.status(404).send('Not found');
-            }
-            const chunk = Buffer.isBuffer(chunkRows[0].chunk)
-              ? chunkRows[0].chunk
-              : Buffer.from(chunkRows[0].chunk);
-
-            const type = getMimeType(headBuf);
-            res.status(206);
-            res.setHeader('Content-Type', type);
-            res.setHeader('Accept-Ranges', 'bytes');
-            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
-            res.setHeader('Content-Length', chunk.length);
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            return res.end(chunk);
-          }
-        );
+        metaCache.set(cacheKey, { totalLen, headBuf });
+        return serveRangeChunk(totalLen, headBuf);
       }
     );
   }
