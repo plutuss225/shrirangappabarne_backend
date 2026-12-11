@@ -1,31 +1,26 @@
 const db = require('../db');
+const { getMimeType } = require('../utils/bufferUtils');
 
-// Byte-aware LRU Cache to avoid OOM while caching images & videos effectively
+// Simple LRU Cache to avoid OOM on large videos during multiple Range requests
 const mediaCache = new Map();
-const MAX_CACHE_ITEMS = 100;
-const MAX_CACHE_BYTES = 100 * 1024 * 1024; // 100 MB
-let currentCacheBytes = 0;
-
-// Coalesce concurrent DB queries for the same media item (e.g. parallel video Range requests)
-const inFlightQueries = new Map();
+const MAX_CACHE_SIZE = 30; // keep up to 30 hot media files in RAM
 
 exports.getMedia = (req, res) => {
   const { table, id, field } = req.params;
-  // console.log(`Media Request: table=${table}, id=${id}, field=${field}`);
   const allowedTables = ['news', 'development_work', 'event', 'images', 'blogs'];
   const allowedFields = ['image', 'video', 'main_image', 'slider_images'];
-  
+
   if (!allowedTables.includes(table) || !allowedFields.includes(field)) {
     return res.status(400).send('Invalid request');
   }
 
   const cacheKey = `${table}_${field}_${id}`;
 
-  const serveBuffer = (data, targetRes = res) => {
+  const serveBuffer = (data) => {
     // If the stored value is a URL string (e.g. Cloudinary URL stored as TEXT), redirect to it
     if (typeof data === 'string') {
       if (data.startsWith('http')) {
-        return targetRes.redirect(302, data);
+        return res.redirect(302, data);
       }
     }
 
@@ -34,43 +29,49 @@ exports.getMedia = (req, res) => {
       const preview = data.subarray(0, 8).toString('ascii');
       if (preview.startsWith('http')) {
         const url = data.toString('utf8').trim();
-        return targetRes.redirect(302, url);
+        return res.redirect(302, url);
       }
     }
 
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    const { getMimeType } = require('../utils/bufferUtils');
     const type = getMimeType(buffer);
-    
-    targetRes.setHeader('Content-Type', type);
-    targetRes.setHeader('Content-Length', buffer.length);
-    targetRes.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    
+    const etag = `"${cacheKey}_${buffer.length}"`;
+
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+
+    res.setHeader('Content-Type', type);
+    res.setHeader('Content-Length', buffer.length);
+
     // For videos, add Accept-Ranges header to support seeking
     if (type.startsWith('video/')) {
-      targetRes.setHeader('Accept-Ranges', 'bytes');
-      
+      res.setHeader('Accept-Ranges', 'bytes');
+
       const range = req.headers.range;
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
         const start = parseInt(parts[0], 10);
         const end = parts[1] ? parseInt(parts[1], 10) : buffer.length - 1;
-        
+
         if (start >= buffer.length || end >= buffer.length) {
-          targetRes.status(416).setHeader('Content-Range', `bytes */${buffer.length}`);
-          return targetRes.end();
+          res.status(416).setHeader('Content-Range', `bytes */${buffer.length}`);
+          return res.end();
         }
-        
+
         const chunksize = (end - start) + 1;
-        targetRes.status(206);
-        targetRes.setHeader('Content-Range', `bytes ${start}-${end}/${buffer.length}`);
-        targetRes.setHeader('Content-Length', chunksize);
-        return targetRes.end(buffer.subarray(start, end + 1));
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${buffer.length}`);
+        res.setHeader('Content-Length', chunksize);
+        return res.end(buffer.subarray(start, end + 1));
       }
     }
-    
-    targetRes.setHeader('Content-Length', buffer.length);
-    targetRes.end(buffer);
+
+    res.setHeader('Content-Length', buffer.length);
+    res.end(buffer);
   };
 
   if (mediaCache.has(cacheKey)) {
@@ -81,40 +82,23 @@ exports.getMedia = (req, res) => {
     return serveBuffer(data);
   }
 
-  if (inFlightQueries.has(cacheKey)) {
-    return inFlightQueries.get(cacheKey).push(res);
-  }
-
-  inFlightQueries.set(cacheKey, [res]);
-
   db.query(`SELECT ${field} FROM ${table} WHERE id = ?`, [id], (err, result) => {
-    const waiters = inFlightQueries.get(cacheKey) || [res];
-    inFlightQueries.delete(cacheKey);
-
-    if (err) {
-      return waiters.forEach((w) => w.status(500).send(err.message));
-    }
+    if (err) return res.status(500).send(err.message);
     if (!result || result.length === 0 || !result[0][field]) {
-      return waiters.forEach((w) => w.status(404).send('Not found'));
+      return res.status(404).send('Not found');
     }
 
     const data = result[0][field];
 
-    if (Buffer.isBuffer(data) && data.length > 500 && data.length <= MAX_CACHE_BYTES) {
-      while (
-        (mediaCache.size >= MAX_CACHE_ITEMS || currentCacheBytes + data.length > MAX_CACHE_BYTES) &&
-        mediaCache.size > 0
-      ) {
+    if (Buffer.isBuffer(data) && data.length > 500) {
+      if (mediaCache.size >= MAX_CACHE_SIZE) {
+        // Evict oldest (first item in Map)
         const firstKey = mediaCache.keys().next().value;
-        const evicted = mediaCache.get(firstKey);
-        if (Buffer.isBuffer(evicted)) currentCacheBytes -= evicted.length;
         mediaCache.delete(firstKey);
       }
       mediaCache.set(cacheKey, data);
-      currentCacheBytes += data.length;
     }
 
-    waiters.forEach((w) => serveBuffer(data, w));
+    serveBuffer(data);
   });
 };
-
