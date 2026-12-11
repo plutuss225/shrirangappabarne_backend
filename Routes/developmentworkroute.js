@@ -44,7 +44,10 @@ router.get("/pr-office", getPROfficeWorks);
 // GET MAP WORKS
 router.get("/map", getMapDevelopmentWorks);
 
-// GET BY ID
+// GET BY SLUG
+router.get("/slug/:id", getDevelopmentWorkById);
+
+// GET BY ID OR SLUG
 router.get("/:id", getDevelopmentWorkById);
 
 // INSERT NEWS

@@ -5,35 +5,6 @@ const { uploadMedia } = require("../utils/cloudinary");
 
 function formatItem(item) {
   if (item && item.id) {
-    if (item.has_image) {
-      const url = item.image_url ? item.image_url.toString() : "";
-      if (url && (url.startsWith('http') || url.startsWith('blob:'))) {
-        item.image = url;
-      } else {
-        item.image = `/api/media/development_work/${item.id}/image`;
-      }
-    } else if (item.hasOwnProperty('has_image')) {
-      item.image = null;
-    }
-    
-    if (item.has_video) {
-      const url = item.video_url ? item.video_url.toString() : "";
-      if (url && (url.startsWith('http') || url.startsWith('blob:'))) {
-        item.video = url;
-        if (!item.image || item.image.startsWith('/api/')) item.image = url;
-      } else {
-        item.video = `/api/media/development_work/${item.id}/video`;
-        item.image = item.video;
-      }
-    } else if (item.hasOwnProperty('has_video')) {
-      item.video = null;
-    }
-
-    delete item.has_image;
-    delete item.has_video;
-    delete item.image_url;
-    delete item.video_url;
-    
     if (item.images) {
       if (typeof item.images === 'string') {
         try {
@@ -45,6 +16,40 @@ function formatItem(item) {
     } else {
       item.images = [];
     }
+
+    if (item.has_image) {
+      const url = item.image_url ? item.image_url.toString() : "";
+      if (url && (url.startsWith('http') || url.startsWith('blob:') || url.startsWith('data:'))) {
+        item.image = url;
+      } else {
+        item.image = `/api/media/development_work/${item.id}/image`;
+      }
+    } else if (item.hasOwnProperty('has_image')) {
+      item.image = null;
+    }
+    
+    if (item.has_video) {
+      const url = item.video_url ? item.video_url.toString() : "";
+      if (url && (url.startsWith('http') || url.startsWith('blob:') || url.startsWith('data:'))) {
+        item.video = url;
+        if (!item.image || item.image.startsWith('/api/')) item.image = url;
+      } else {
+        item.video = `/api/media/development_work/${item.id}/video`;
+        item.image = item.video;
+      }
+    } else if (item.hasOwnProperty('has_video')) {
+      item.video = null;
+    }
+
+    // Fallback: If image is still not set or null, but images array has items, use first image
+    if (!item.image && Array.isArray(item.images) && item.images.length > 0) {
+      item.image = item.images[0];
+    }
+
+    delete item.has_image;
+    delete item.has_video;
+    delete item.image_url;
+    delete item.video_url;
   }
   return item;
 }
@@ -80,7 +85,7 @@ async function translateDevelopmentWorkItem(item, targetLang) {
 exports.getAllDevelopmentWork = (req, res) => {
   const { page, limit, search, category, place, startDate, endDate, year, month } = req.query;
 
-  let sql = "SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
+  let sql = "SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
   const params = [];
 
   if (category) {
@@ -235,9 +240,14 @@ exports.getAllDevelopmentWork = (req, res) => {
   }
 };
 
-// GET BY ID
+// GET BY ID OR SLUG
 exports.getDevelopmentWorkById = (req, res) => {
-  db.query("SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url, images FROM development_work WHERE id=?", [req.params.id], async (err, result) => {
+  const idOrSlug = req.params.id;
+  const isNumeric = /^\d+$/.test(idOrSlug);
+  const whereClause = isNumeric ? "WHERE id=?" : "WHERE slug=?";
+  const queryParam = isNumeric ? [parseInt(idOrSlug, 10)] : [idOrSlug];
+
+  db.query(`SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url, images FROM development_work ${whereClause}`, queryParam, async (err, result) => {
     if (err) return res.json(err);
     if (Array.isArray(result)) result.forEach(formatItem);
     if (result.length === 0) return res.json(result);
@@ -256,9 +266,31 @@ exports.getDevelopmentWorkById = (req, res) => {
   });
 };
 
+function generateSlug(title) {
+  if (!title) return "";
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097F\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+}
+
+function generateUniqueSlug(titleOrSlug) {
+  return new Promise((resolve) => {
+    const base = generateSlug(titleOrSlug) || `work-${Date.now()}`;
+    db.query("SELECT id FROM development_work WHERE slug = ? LIMIT 1", [base], (err, rows) => {
+      if (err || !rows || rows.length === 0) {
+        return resolve(base);
+      }
+      resolve(`${base}-${Date.now()}`);
+    });
+  });
+}
+
 // INSERT NEWS
 exports.createDevelopmentWork = async (req, res) => {
-  const { title, category, description, place, image, video, news_date, images } = req.body;
+  const { title, slug, category, description, place, image, video, news_date, images } = req.body;
 
   let videoUrl = video;
   let uploadedImages = images && Array.isArray(images) ? images : [];
@@ -267,13 +299,15 @@ exports.createDevelopmentWork = async (req, res) => {
     primaryImage = uploadedImages[0];
   }
 
+  const finalSlug = await generateUniqueSlug(slug || title);
+
   db.query(
-    "INSERT INTO development_work (title, category, description, place, image, video, news_date, images) VALUES (?,?,?,?,?,?,?,?)",
-    [title, category || 'DevelopmentWork', description, place, base64ToBuffer(primaryImage), base64ToBuffer(videoUrl), news_date, JSON.stringify(uploadedImages)],
+    "INSERT INTO development_work (title, slug, category, description, place, image, video, news_date, images) VALUES (?,?,?,?,?,?,?,?,?)",
+    [title, finalSlug, category || 'DevelopmentWork', description, place, base64ToBuffer(primaryImage), base64ToBuffer(videoUrl), news_date, JSON.stringify(uploadedImages)],
     (err, result) => {
       if (err) return res.json(err);
       if (Array.isArray(result)) result.forEach(formatItem);
-      res.json({ message: "DevelopmentWork added", result });
+      res.json({ message: "DevelopmentWork added", slug: finalSlug, result });
     }
   );
 };
@@ -375,7 +409,7 @@ exports.getCategories = (req, res) => {
 exports.getDevelopmentWorkByCategory = (req, res) => {
   const { category, search, page, limit } = req.query;
 
-  let sql = "SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
+  let sql = "SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
   const params = [];
 
   if (category) {
@@ -472,7 +506,7 @@ exports.getDevelopmentWorkByCategory = (req, res) => {
 exports.getTopDevelopmentWorkByCategory = (req, res) => {
   const { category } = req.query;
 
-  let sql = "SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work";
+  let sql = "SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work";
   const params = [];
 
   if (category) {
@@ -502,25 +536,47 @@ exports.getTopDevelopmentWorkByCategory = (req, res) => {
   });
 };
 
-// GET 1 DEVELOPMENT WORK PER YEAR (with image/video)
+// GET 1 LATEST DEVELOPMENT WORK PER YEAR (with image/video)
 exports.getDevelopmentWorkByYear = (req, res) => {
-  let sql = `
-    SELECT dw.id, dw.title, dw.category, dw.description, dw.place, dw.news_date, dw.created_at, 
-           LENGTH(dw.image) > 0 as has_image, LENGTH(dw.video) > 0 as has_video, 
-           CASE WHEN LENGTH(dw.image) < 300 THEN CONVERT(dw.image, CHAR) ELSE NULL END as image_url, 
-           CASE WHEN LENGTH(dw.video) < 300 THEN CONVERT(dw.video, CHAR) ELSE NULL END as video_url,
-           YEAR(COALESCE(dw.news_date, dw.created_at)) as year
-    FROM development_work dw
-    INNER JOIN (
-        SELECT MAX(id) as max_id, YEAR(COALESCE(news_date, created_at)) as grp_year
-        FROM development_work
-        WHERE LENGTH(image) > 0 OR LENGTH(video) > 0
-        GROUP BY YEAR(COALESCE(news_date, created_at))
-    ) grouped ON dw.id = grouped.max_id
+  const { year } = req.query;
+  const params = [];
+  let yearFilter = "";
+
+  if (year && year !== "सर्व" && year !== "all") {
+    const y = parseInt(year, 10);
+    if (!isNaN(y)) {
+      yearFilter = " AND YEAR(COALESCE(NULLIF(news_date, ''), created_at)) = ?";
+      params.push(y);
+    }
+  }
+
+  const sql = `
+    WITH ranked AS (
+      SELECT id, title, slug, category, description, place, news_date, created_at, 
+             IF(COALESCE(LENGTH(image), 0) > 0 OR (images IS NOT NULL AND LENGTH(images) > 5), 1, 0) as has_image, 
+             IF(COALESCE(LENGTH(video), 0) > 0, 1, 0) as has_video, 
+             CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, 
+             CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url,
+             images,
+             YEAR(COALESCE(NULLIF(news_date, ''), created_at)) as year,
+             ROW_NUMBER() OVER (
+               PARTITION BY YEAR(COALESCE(NULLIF(news_date, ''), created_at))
+               ORDER BY 
+                 (IF(COALESCE(LENGTH(image), 0) > 0 OR (images IS NOT NULL AND LENGTH(images) > 5), 1, 0) OR IF(COALESCE(LENGTH(video), 0) > 0, 1, 0)) DESC,
+                 COALESCE(NULLIF(news_date, ''), created_at) DESC, 
+                 id DESC
+             ) as rn
+      FROM development_work
+      WHERE YEAR(COALESCE(NULLIF(news_date, ''), created_at)) IS NOT NULL ${yearFilter}
+    )
+    SELECT id, title, slug, category, description, place, news_date, created_at,
+           has_image, has_video, image_url, video_url, images, year
+    FROM ranked
+    WHERE rn = 1
     ORDER BY year DESC
   `;
 
-  db.query(sql, [], async (err, result) => {
+  db.query(sql, params, async (err, result) => {
     if (err) return res.status(500).json({ error: err.message });
 
     if (Array.isArray(result)) result.forEach(formatItem);
@@ -580,7 +636,7 @@ exports.getPlaces = (req, res) => {
 exports.getDevelopmentWorkByPlace = (req, res) => {
   const { place, search, page, limit } = req.query;
 
-  let sql = "SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
+  let sql = "SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE 1=1";
   const params = [];
 
   if (place) {
@@ -678,7 +734,7 @@ exports.getDevelopmentWorkByPlace = (req, res) => {
 // GET LATEST DEVELOPMENT WORK PER PLACE (FOR MAP)
 exports.getMapDevelopmentWorks = (req, res) => {
   let sql = `
-    SELECT dw.id, dw.title, dw.category, dw.description, dw.place, dw.news_date, dw.created_at, 
+    SELECT dw.id, dw.title, dw.slug, dw.category, dw.description, dw.place, dw.news_date, dw.created_at, 
            LENGTH(dw.image) > 0 as has_image, LENGTH(dw.video) > 0 as has_video, 
            CASE WHEN LENGTH(dw.image) < 300 THEN CONVERT(dw.image, CHAR) ELSE NULL END as image_url, 
            CASE WHEN LENGTH(dw.video) < 300 THEN CONVERT(dw.video, CHAR) ELSE NULL END as video_url
@@ -715,7 +771,7 @@ exports.getPROfficeWorks = (req, res) => {
     keyword2 = '%थेरगाव%';
   }
 
-  const sql = "SELECT id, title, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE category LIKE ? OR category LIKE ? OR title LIKE ? OR title LIKE ? ORDER BY COALESCE(news_date, created_at) DESC LIMIT ?";
+  const sql = "SELECT id, title, slug, category, description, place, news_date, created_at, LENGTH(image) > 0 as has_image, LENGTH(video) > 0 as has_video, CASE WHEN LENGTH(image) < 300 THEN CONVERT(image, CHAR) ELSE NULL END as image_url, CASE WHEN LENGTH(video) < 300 THEN CONVERT(video, CHAR) ELSE NULL END as video_url FROM development_work WHERE category LIKE ? OR category LIKE ? OR title LIKE ? OR title LIKE ? ORDER BY COALESCE(news_date, created_at) DESC LIMIT ?";
   
   db.query(sql, [keyword1, keyword2, keyword1, keyword2, parseInt(limit)], async (err, result) => {
     if (err) return res.status(500).json({ error: err.message });
