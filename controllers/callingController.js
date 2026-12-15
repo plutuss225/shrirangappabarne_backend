@@ -679,6 +679,12 @@ exports.getCallingStats = async (req, res) => {
           COUNT(*) as total,
           SUM(CASE WHEN call_status = 'pending' OR call_status IS NULL OR call_status = '' THEN 1 ELSE 0 END) as pending,
           SUM(CASE WHEN call_status = 'completed' OR call_status = 'called' OR call_status = 'resolved' THEN 1 ELSE 0 END) as completed,
+          SUM(CASE WHEN call_status = 'interested' THEN 1 ELSE 0 END) as interested,
+          SUM(CASE WHEN call_status = 'not_interested' THEN 1 ELSE 0 END) as not_interested,
+          SUM(CASE WHEN call_status = 'coming' THEN 1 ELSE 0 END) as coming,
+          SUM(CASE WHEN call_status = 'not_coming' THEN 1 ELSE 0 END) as not_coming,
+          SUM(CASE WHEN call_status = 'coming' THEN 1 ELSE 0 END) as coming,
+          SUM(CASE WHEN call_status = 'not_coming' THEN 1 ELSE 0 END) as not_coming,
           SUM(CASE WHEN call_status = 'called' THEN 1 ELSE 0 END) as called,
           SUM(CASE WHEN call_status = 'birthday_wished' THEN 1 ELSE 0 END) as birthday_wished,
           SUM(CASE WHEN call_status = 'not_reachable' THEN 1 ELSE 0 END) as not_reachable,
@@ -743,6 +749,12 @@ exports.getCallingStats = async (req, res) => {
           SUM(CASE WHEN c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '' THEN 1 ELSE 0 END) as assigned_dialed_count,
           SUM(CASE WHEN c.call_status = 'completed' OR c.call_status = 'called' OR c.call_status = 'resolved' THEN 1 ELSE 0 END) as assigned_completed_count,
           SUM(CASE WHEN c.call_status = 'completed' OR c.call_status = 'called' OR c.call_status = 'resolved' THEN 1 ELSE 0 END) as completed_count,
+          SUM(CASE WHEN c.call_status = 'interested' THEN 1 ELSE 0 END) as interested_count,
+          SUM(CASE WHEN c.call_status = 'not_interested' THEN 1 ELSE 0 END) as not_interested_count,
+          SUM(CASE WHEN c.call_status = 'coming' THEN 1 ELSE 0 END) as coming_count,
+          SUM(CASE WHEN c.call_status = 'not_coming' THEN 1 ELSE 0 END) as not_coming_count,
+          SUM(CASE WHEN c.call_status = 'coming' THEN 1 ELSE 0 END) as coming_count,
+          SUM(CASE WHEN c.call_status = 'not_coming' THEN 1 ELSE 0 END) as not_coming_count,
           SUM(CASE WHEN c.call_status != 'pending' AND c.call_status IS NOT NULL AND c.call_status != '' THEN 1 ELSE 0 END) as total_dialed_count,
           SUM(CASE WHEN c.id IS NOT NULL AND (c.call_status = 'pending' OR c.call_status IS NULL OR c.call_status = '') THEN 1 ELSE 0 END) as pending_count,
           SUM(CASE WHEN c.call_status = 'birthday_wished' THEN 1 ELSE 0 END) as birthday_wished_count,
@@ -777,6 +789,12 @@ exports.getCallingStats = async (req, res) => {
           COUNT(DISTINCT l.lead_id) as history_dialed_count,
           COUNT(DISTINCT l.lead_id) as unique_dialed_count,
           COUNT(DISTINCT CASE WHEN l.call_status = 'completed' OR l.call_status = 'called' OR l.call_status = 'resolved' THEN l.lead_id END) as history_completed_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'interested' THEN l.lead_id END) as history_interested_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_interested' THEN l.lead_id END) as history_not_interested_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'coming' THEN l.lead_id END) as history_coming_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_coming' THEN l.lead_id END) as history_not_coming_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'coming' THEN l.lead_id END) as history_coming_count,
+          COUNT(DISTINCT CASE WHEN l.call_status = 'not_coming' THEN l.lead_id END) as history_not_coming_count,
           COUNT(DISTINCT CASE WHEN l.call_status = 'not_reachable' THEN l.lead_id END) as history_not_reachable_count,
           COUNT(DISTINCT CASE WHEN l.call_status = 'busy' THEN l.lead_id END) as history_busy_count,
           COUNT(DISTINCT CASE WHEN l.call_status = 'switch_off' THEN l.lead_id END) as history_switch_off_count,
@@ -895,6 +913,12 @@ exports.getCallingStats = async (req, res) => {
       if (histUnique > 0) {
         norm.total_dialed_count = histUnique;
         if (hist.history_completed_count !== undefined) norm.completed_count = Number(hist.history_completed_count) || 0;
+        if (hist.history_interested_count !== undefined) norm.interested_count = Number(hist.history_interested_count) || 0;
+        if (hist.history_not_interested_count !== undefined) norm.not_interested_count = Number(hist.history_not_interested_count) || 0;
+        if (hist.history_coming_count !== undefined) norm.coming_count = Number(hist.history_coming_count) || 0;
+        if (hist.history_not_coming_count !== undefined) norm.not_coming_count = Number(hist.history_not_coming_count) || 0;
+        if (hist.history_coming_count !== undefined) norm.coming_count = Number(hist.history_coming_count) || 0;
+        if (hist.history_not_coming_count !== undefined) norm.not_coming_count = Number(hist.history_not_coming_count) || 0;
         if (hist.history_not_reachable_count !== undefined) norm.not_reachable_count = Number(hist.history_not_reachable_count) || 0;
         if (hist.history_busy_count !== undefined) norm.busy_count = Number(hist.history_busy_count) || 0;
         if (hist.history_switch_off_count !== undefined) norm.switch_off_count = Number(hist.history_switch_off_count) || 0;
